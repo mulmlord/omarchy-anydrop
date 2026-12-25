@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "mulm.anydrop",
+  "name": "Anydrop",
+  "version": "0.3.0",
+  "author": "mulm",
+  "license": "MIT",
+  "description": "Drag a file from any app onto a terminal and it is saved in the folder that terminal is in. Drag files out of terminals into any app.",
+  "kinds": ["service"],
+  "entryPoints": { "service": "Service.qml" },
+  "keepLoaded": true
+}

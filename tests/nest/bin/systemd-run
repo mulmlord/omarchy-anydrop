@@ -1,0 +1,9 @@
+#!/bin/bash
+# A nest has no systemd of its own: the unit of its plugin runs under the real user manager, by another name.
+unit=anydrop-${XDG_RUNTIME_DIR##*/}.service
+env=()
+[ "${0##*/}" = systemd-run ] && for v in HOME PATH XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME DBUS_SESSION_BUS_ADDRESS; do
+  env+=("--setenv=$v=${!v}")
+done
+XDG_RUNTIME_DIR=/run/user/$UID DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID/bus \
+  exec "/usr/bin/${0##*/}" "${env[@]}" "${@//anydrop.service/$unit}"

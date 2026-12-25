@@ -1,0 +1,50 @@
+#!/bin/bash
+# run start    start the daemon, or replace it if this plugin was updated; does nothing if it is current already
+set -uo pipefail
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+unit=anydrop.service
+# Where rustup puts cargo; the shell does not have it in its path.
+PATH=$PATH:${CARGO_HOME:-$HOME/.cargo}/bin
+# Started by the shell, nobody would see the errors.
+[ -t 2 ] || exec 2> >(systemd-cat -t anydrop)
+
+say() { omarchy-notification-send "$@" >/dev/null 2>&1 || true; }
+fail() { echo "anydrop: $*" >&2; say -u critical "Anydrop is not running" "$*"; exit 1; }
+
+# The program that comes with the plugin, or one built here if that does not run on this machine.
+program() {
+  local bin=$here/bin/$(uname -m)/anydrop version
+  "$bin" version >/dev/null 2>&1 && { echo "$bin"; return; }
+  version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/Cargo.toml" | head -1)
+  local cache=${XDG_CACHE_HOME:-$HOME/.cache}/anydrop
+  bin=$cache/$version/anydrop
+  "$bin" version >/dev/null 2>&1 && { echo "$bin"; return; }
+  command -v cargo >/dev/null || fail "It has to be built for this machine first, which needs Rust: omarchy install dev-env rust. Then turn the plugin off and on."
+  say "Building Anydrop for this machine" "This takes a minute or two, once."
+  mkdir -p "$cache/$version"
+  cargo build --release --locked --quiet --manifest-path "$here/Cargo.toml" --target-dir "$cache/build" >&2 \
+    && install -m755 "$cache/build/release/anydrop" "$bin" || fail "The build failed, see: journalctl --user -t anydrop"
+  rm -rf "$cache/build"
+  echo "$bin"
+}
+
+[ "${1:-}" = start ] || { sed -n 2p "$0"; exit 2; }
+# Two of these at once would get in each other's way.
+exec 9>"$XDG_RUNTIME_DIR/anydrop.lock"; flock 9
+bin=$(program) || exit 1
+
+pid=$(systemctl --user show -P MainPID $unit 2>/dev/null)
+if [ "${pid:-0}" -gt 0 ] && systemctl --user is-active --quiet $unit && cmp -s "$bin" "/proc/$pid/exe" &&
+  tr '\0' '\n' < "/proc/$pid/environ" | grep -qxF "HYPRLAND_INSTANCE_SIGNATURE=${HYPRLAND_INSTANCE_SIGNATURE:-}"; then
+  exit 0
+fi
+systemctl --user stop $unit 2>/dev/null
+systemctl --user reset-failed $unit 2>/dev/null
+# A frozen daemon could leave a drop zone lying over a terminal: systemd kills and restarts it after a few seconds.
+# After a crash it also takes out the binds and links, in case nothing starts again.
+systemd-run --user --quiet --unit=$unit --description="Anydrop: drop files from any app into the folder of a terminal" \
+  --setenv=WAYLAND_DISPLAY --setenv=HYPRLAND_INSTANCE_SIGNATURE \
+  -p Type=notify -p WatchdogSec=6 -p Restart=on-failure -p RestartSec=1 \
+  -p StartLimitIntervalSec=60 -p StartLimitBurst=10 -p PartOf=graphical-session.target \
+  -p "ExecStopPost=-\"$bin\" clean-up" \
+  "$bin" daemon || fail "See: journalctl --user -t anydrop"

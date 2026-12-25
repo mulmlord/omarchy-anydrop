@@ -1,0 +1,34 @@
+#!/bin/bash
+# ./install          build anydrop from source and install it as an Omarchy plugin, or update it
+# ./install --build  only build the program that ships with the plugin (bin/)
+# Take it out again with: omarchy plugin remove mulm.anydrop
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+id=$(jq -r .id manifest.json) plugins=~/.config/omarchy/plugins
+
+if [ "${1:-}" != --build ] && [ -e "$plugins/$id/.git" ]; then
+  echo "$plugins/$id comes from git. Update it with: omarchy plugin update $id" >&2
+  exit 1
+fi
+# Without the remapping, the paths of whoever built it end up in the program.
+RUSTFLAGS="--remap-path-prefix=$HOME=~" cargo build --release --locked --quiet
+install -Dm755 target/release/anydrop "bin/$(uname -m)/anydrop"
+[ "${1:-}" != --build ] || exit 0
+
+new=$plugins/.$id.new old=$plugins/.$id.old
+rm -rf "$new" "$old"; mkdir -p "$new"
+cp -r manifest.json Service.qml run bin src Cargo.toml Cargo.lock README.md LICENSE THIRD-PARTY-LICENSES "$new"
+omarchy plugin validate "$new"
+[ ! -e "$plugins/$id" ] || mv "$plugins/$id" "$old"
+mv "$new" "$plugins/$id"; rm -rf "$old"
+
+state() { omarchy plugin list --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .enabled'; }
+omarchy-shell shell rescanPlugins >/dev/null
+for _ in $(seq 60); do [ -n "$(state)" ] && break; sleep 0.05; done
+# Off and on again, so that the shell starts it: this terminal may be older than the session.
+[ "$(state)" != true ] || omarchy plugin disable "$id" >/dev/null
+omarchy plugin enable "$id"
+anydrop=$plugins/$id/bin/$(uname -m)/anydrop
+new_one() { cmp -s "$anydrop" "/proc/$(systemctl --user show -P MainPID anydrop.service)/exe" && "$anydrop" status >/dev/null 2>&1; }
+for _ in $(seq 60); do new_one && break; sleep 0.05; done
+"$anydrop" status

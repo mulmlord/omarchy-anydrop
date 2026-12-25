@@ -1,0 +1,67 @@
+#!/bin/bash
+# nest: a throwaway Hyprland inside a headless sway, invisible to and isolated from the real desktop.
+#   nest up NAME [extra.lua]      start it (NEST_SCALE=1.6 for a fractional-scale screen, NEST_PTR=3840x1080 for a bigger one)
+#   nest run NAME CMD...          run CMD inside it (WAYLAND_DISPLAY, HYPRLAND_INSTANCE_SIGNATURE set)
+#   nest ptr NAME CMD...          pointer script, waits until done: move X Y | glide X Y MS | down [BTN] | up [BTN] | sleep MS
+#   nest shot NAME FILE.png       screenshot
+#   nest down NAME                kill everything in it
+# Sockets live in $XDG_RUNTIME_DIR because Hyprland's socket path would exceed the 108-byte limit elsewhere.
+set -u
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+cmd=${1:?}; name=${2:?}; shift 2
+base=/run/user/$(id -u)/nest-$name; bin=${XDG_CACHE_HOME:-$HOME/.cache}/anydrop-nest
+build() {
+  mkdir -p "$bin"
+  [ "$bin/vptr" -nt "$here/vptr.c" ] && [ "$bin/clamp.so" -nt "$here/clamp.c" ] && return
+  ( cd "$bin" && x=$here/wlr-virtual-pointer-unstable-v1.xml
+    wayland-scanner client-header "$x" vp.h && wayland-scanner private-code "$x" vp.c &&
+    gcc -O1 -I. -o vptr.$$ "$here/vptr.c" vp.c $(pkg-config --cflags --libs wayland-client) &&
+    gcc -shared -fPIC -O1 -o clamp.so.$$ "$here/clamp.c" $(pkg-config --cflags --libs wayland-client) -ldl &&
+    mv vptr.$$ vptr && mv clamp.so.$$ clamp.so ) || exit 1
+}
+inside() {
+  env -u DISPLAY -u SWAYSOCK -u LD_PRELOAD HOME="$base/home" XDG_CONFIG_HOME="$base/home/.config" XDG_CACHE_HOME="$base/home/.cache" \
+    XDG_DATA_HOME="$base/home/.local/share" XDG_STATE_HOME="$base/home/.local/state" XDG_RUNTIME_DIR="$base" WAYLAND_DISPLAY=wayland-2 \
+    HYPRLAND_INSTANCE_SIGNATURE="$(cat "$base/sig")" DBUS_SESSION_BUS_ADDRESS="$(cat "$base/bus")" GDK_BACKEND=wayland GTK_A11Y=none "$@"
+}
+case $cmd in
+up)
+  [ ${#base} -le 28 ] || { echo "name too long: Hyprland socket paths may not exceed 108 bytes" >&2; exit 1; }
+  build; [ -e "$base" ] && { echo "nest $name exists; run: nest down $name" >&2; exit 1; }
+  mkdir -p "$base/home/.config"; chmod 700 "$base"
+  cat > "$base/sway.conf" <<S
+output HEADLESS-1 resolution ${NEST_PTR:-1920x1080}
+default_border none
+exec $base/inner.sh
+S
+  cat > "$base/inner.sh" <<S
+#!/bin/bash
+echo "\$DBUS_SESSION_BUS_ADDRESS" > $base/bus
+unset DISPLAY SWAYSOCK
+export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 HYPRLAND_NO_SD_TARGET=1 HYPRLAND_NO_CRASHREPORTER=1 LD_PRELOAD=$bin/clamp.so
+exec Hyprland -c $here/nested.lua > $base/hyprland.out 2>&1
+S
+  chmod +x "$base/inner.sh"
+  setsid env -i HOME="$base/home" PATH=/usr/bin USER="$USER" XDG_RUNTIME_DIR="$base" XDG_CONFIG_HOME="$base/home/.config" LIBSEAT_BACKEND=nosuch \
+    WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDER_DRM_DEVICE="${NEST_RENDER:-$(ls -r /dev/dri/renderD* | head -1)}" NEST_SCALE="${NEST_SCALE:-1}" NEST_ANIMATIONS="${NEST_ANIMATIONS:-0}" NEST_EXTRA="${1:-}" \
+    dbus-run-session -- sway -c "$base/sway.conf" > "$base/sway.out" 2>&1 < /dev/null &
+  echo $! > "$base/pid"
+  for _ in $(seq 100); do s=$(ls "$base"/hypr/*/.socket.sock 2>/dev/null | head -1); [ -n "$s" ] && [ -S "$base/wayland-2" ] && break; sleep .1; done
+  [ -n "${s:-}" ] || { echo "nested Hyprland did not start:" >&2; tail -n 5 "$base/hyprland.out" >&2; ls -A "$base" "$base"/hypr/* >&2; exit 1; }
+  basename "$(dirname "$s")" > "$base/sig"; mkfifo "$base/vp.fifo"
+  ( exec 3<>"$base/vp.fifo"; inside setsid "$bin/vptr" "${NEST_PTR:-1920x1080}" - <&3 > "$base/vp.out" 2>&1 & )
+  sleep .5; echo "move 960 540" > "$base/vp.fifo"; sleep .2; echo "$base" ;;
+run) inside "$@" ;;
+ptr) n=$(wc -l < "$base/vp.out"); echo "$*" > "$base/vp.fifo"
+  for _ in $(seq 3000); do [ "$(wc -l < "$base/vp.out")" -gt "$n" ] && exit 0; sleep .02; done; echo "pointer script timed out" >&2; exit 1 ;;
+shot) inside grim "$1" ;;
+down)
+  # everything started in the nest has its runtime dir in the environment; never touch anything else.
+  # sway's environ is unreadable (file capabilities), so it is matched by its config path instead.
+  pkill -f "^sway -c $base/sway.conf"
+  for p in $(grep -lzs "^XDG_RUNTIME_DIR=$base\$" /proc/[0-9]*/environ | cut -d/ -f3); do kill "$p" 2>/dev/null; done; sleep .5
+  for p in $(grep -lzs "^XDG_RUNTIME_DIR=$base\$" /proc/[0-9]*/environ | cut -d/ -f3); do kill -9 "$p" 2>/dev/null; done
+  fusermount3 -u "$base/gvfs" 2>/dev/null; fusermount3 -u "$base/doc" 2>/dev/null
+  case $base in /run/user/*/nest-*) rm -rf "$base" ;; esac ;;
+*) sed -n 2,9p "$0"; exit 2 ;;
+esac

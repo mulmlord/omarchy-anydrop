@@ -1,0 +1,24 @@
+[package]
+name = "anydrop"
+version = "0.3.0"
+edition = "2024"
+description = "Drop files from any app onto a terminal's folder, and drag files out of terminals (Hyprland)"
+license = "MIT"
+
+[dependencies]
+smithay-client-toolkit = "0.20"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+cairo-rs = { version = "0.22", features = ["png"] }
+pango = "0.22"
+pangocairo = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 1
